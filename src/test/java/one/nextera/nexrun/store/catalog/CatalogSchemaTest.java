@@ -12,11 +12,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -24,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Validates {@code catalog/catalog.json} against
- * {@code schemas/catalog-entry.schema.json}.
+ * the catalog schema and its referenced entry schema.
  *
  * <p>The store enforces no trust of its own — the runtime does the cryptography.
  * What this repository can enforce is that every published record is
@@ -33,44 +30,34 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CatalogSchemaTest {
 
     private static JsonSchema schema;
+    private static JsonSchema catalogSchema;
     private static JsonNode catalog;
 
     @BeforeAll
     static void loadSchema() {
         JsonNode schemaNode = StoreFiles.json(StoreFiles.SCHEMA);
-        schema = JsonSchemaFactory
-                .getInstance(SpecVersion.VersionFlag.V202012)
-                .getSchema(schemaNode);
+        JsonSchemaFactory factory = JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012);
+        schema = factory.getSchema(schemaNode);
+        catalogSchema = factory.getSchema(StoreFiles.path("schemas/catalog.schema.json").toUri());
         catalog = StoreFiles.json(StoreFiles.CATALOG);
     }
 
     @Test
-    @DisplayName("catalog.json is a non-empty array of entries")
-    void catalogIsNonEmptyArray() {
-        assertTrue(catalog.isArray(), "catalog.json must be a JSON array");
-        // Guards against the loop below passing vacuously on an empty catalog.
-        assertFalse(catalog.isEmpty(), "catalog.json must contain at least one entry");
+    @DisplayName("the complete catalog validates through the local entry reference")
+    void catalogMatchesTheSchema() {
+        Set<ValidationMessage> errors = catalogSchema.validate(catalog);
+        assertTrue(errors.isEmpty(), () -> "catalog.json violates its schema: " + errors);
     }
 
     @Test
-    @DisplayName("every catalog entry validates against the catalog-entry schema")
-    void everyEntryMatchesTheSchema() {
-        List<String> failures = new ArrayList<>();
-        for (int i = 0; i < catalog.size(); i++) {
-            JsonNode entry = catalog.get(i);
-            Set<ValidationMessage> errors = schema.validate(entry);
-            if (!errors.isEmpty()) {
-                String slug = entry.path("publisher").asText("?") + "/" + entry.path("slug").asText("?");
-                failures.add("entry[" + i + "] (" + slug + "):\n    "
-                        + errors.stream()
-                        .map(ValidationMessage::getMessage)
-                        .sorted()
-                        .collect(Collectors.joining("\n    ")));
-            }
-        }
-        assertTrue(failures.isEmpty(),
-                () -> "catalog.json violates schemas/catalog-entry.schema.json:\n"
-                        + String.join("\n", failures));
+    @DisplayName("catalog validation follows the entry schema reference")
+    void rejectsInvalidCatalogEntry() {
+        ObjectNode entry = validEntry();
+        entry.put("trustLevel", "unrecognized");
+        JsonNode invalid = StoreFiles.mapper().createArrayNode().add(entry);
+        Set<ValidationMessage> errors = catalogSchema.validate(invalid);
+        assertTrue(errors.stream().anyMatch(error -> error.getMessage().contains("trustLevel")),
+                () -> "catalog schema must reject an unknown trust level: " + errors);
     }
 
     @Test
